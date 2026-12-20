@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useReactToPrint } from 'react-to-print';
-import { Button, Box, Alert, Paper, Typography, Grid, Divider } from '@mui/material';
-import { Print as PrintIcon, Block as CancelIcon, Delete as DeleteIcon } from '@mui/icons-material';
+import { Button, Box, Alert, Paper, Typography, Grid, Divider, TextField, MenuItem } from '@mui/material';
+import { Print as PrintIcon, Edit as EditIcon, Block as CancelIcon, Delete as DeleteIcon } from '@mui/icons-material';
 import { useSelector } from 'react-redux';
 
 import apiClient from '../../api/client';
@@ -16,6 +16,18 @@ const Receipts = () => {
   const [openPrintModal, setOpenPrintModal] = useState(false);
   const [selectedPayment, setSelectedPayment] = useState(null);
 
+  const [openEditModal, setOpenEditModal] = useState(false);
+  const [editingPayment, setEditingPayment] = useState(null);
+  const [editForm, setEditForm] = useState({
+    payment_date: '',
+    payment_mode: 'UPI',
+    reference_number: '',
+    amount_paid: '',
+    notes: ''
+  });
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [editError, setEditError] = useState(null);
+
   const [error, setError] = useState(null);
   const printRef = useRef();
 
@@ -24,10 +36,11 @@ const Receipts = () => {
 
   const loadData = async () => {
     setLoading(true);
+    setError(null);
     try {
       const [payRes, compRes] = await Promise.all([
         apiClient.get('/payments/'),
-        apiClient.get('/admin/company')
+        apiClient.get('/admin/company').catch(() => ({ data: null }))
       ]);
       
       setPayments(payRes.data);
@@ -62,6 +75,53 @@ const Receipts = () => {
       } catch (err) {
         setError(err.response?.data?.detail || 'Failed to delete payment receipt.');
       }
+    }
+  };
+
+  const handleOpenEdit = (payment) => {
+    setEditingPayment(payment);
+    setEditError(null);
+    const formattedDate = payment.payment_date
+      ? new Date(payment.payment_date).toLocaleDateString('en-CA')
+      : '';
+    setEditForm({
+      payment_date: formattedDate,
+      payment_mode: payment.payment_mode || 'UPI',
+      reference_number: payment.reference_number || '',
+      amount_paid: payment.amount_paid !== undefined && payment.amount_paid !== null ? String(payment.amount_paid) : '',
+      notes: payment.notes || ''
+    });
+    setOpenEditModal(true);
+  };
+
+  const handleSaveEdit = async (e) => {
+    e.preventDefault();
+    if (!editingPayment) return;
+
+    const parsedAmount = parseFloat(editForm.amount_paid);
+    if (isNaN(parsedAmount) || parsedAmount <= 0) {
+      setEditError('Amount paid must be greater than zero.');
+      return;
+    }
+
+    setSavingEdit(true);
+    setEditError(null);
+    try {
+      const payload = {
+        payment_date: editForm.payment_date ? new Date(editForm.payment_date).toISOString() : null,
+        payment_mode: editForm.payment_mode,
+        reference_number: editForm.reference_number.trim() || null,
+        amount_paid: parsedAmount,
+        notes: editForm.notes.trim() || null
+      };
+      await apiClient.put(`/payments/${editingPayment.id}`, payload);
+      setOpenEditModal(false);
+      setEditingPayment(null);
+      await loadData();
+    } catch (err) {
+      setEditError(err.response?.data?.detail || 'Failed to update payment receipt.');
+    } finally {
+      setSavingEdit(false);
     }
   };
 
@@ -186,6 +246,12 @@ const Receipts = () => {
             label: 'Print Payment Receipt',
             onClick: handleOpenPrint,
             color: 'primary'
+          },
+          {
+            icon: <EditIcon />,
+            label: 'Edit Payment Receipt',
+            onClick: handleOpenEdit,
+            color: 'info'
           },
           {
             icon: <CancelIcon />,
@@ -369,6 +435,98 @@ const Receipts = () => {
             Powered by OrbX | orbx.in
           </Box>
         </Box>
+      </CommonModal>
+
+      <CommonModal
+        open={openEditModal}
+        onClose={() => !savingEdit && setOpenEditModal(false)}
+        title={`Edit Payment Receipt ${editingPayment?.receipt_number || ''}`}
+        maxWidth="sm"
+        actions={
+          <>
+            <Button onClick={() => setOpenEditModal(false)} disabled={savingEdit}>
+              Cancel
+            </Button>
+            <Button type="submit" form="edit-receipt-form" variant="contained" disabled={savingEdit}>
+              {savingEdit ? 'Saving...' : 'Save Changes'}
+            </Button>
+          </>
+        }
+      >
+        <form id="edit-receipt-form" onSubmit={handleSaveEdit}>
+          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+            {editError && (
+              <Alert severity="error" onClose={() => setEditError(null)}>
+                {editError}
+              </Alert>
+            )}
+
+            <Box sx={{ backgroundColor: '#f8fafc', p: 1.5, borderRadius: '8px' }}>
+              <Typography variant="body2" color="text.secondary">
+                Customer: <strong>{editingPayment?.customer_name || 'Unknown'}</strong>
+              </Typography>
+              <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+                Linked Invoice: <strong>{editingPayment?.invoice_number || 'Advance Payment'}</strong>
+              </Typography>
+            </Box>
+
+            <TextField
+              label="Payment Date"
+              type="date"
+              size="small"
+              fullWidth
+              required
+              InputLabelProps={{ shrink: true }}
+              value={editForm.payment_date}
+              onChange={(e) => setEditForm((prev) => ({ ...prev, payment_date: e.target.value }))}
+            />
+
+            <TextField
+              label="Amount Paid (₹)"
+              type="number"
+              size="small"
+              fullWidth
+              required
+              inputProps={{ step: '0.01', min: '0.01' }}
+              value={editForm.amount_paid}
+              onChange={(e) => setEditForm((prev) => ({ ...prev, amount_paid: e.target.value }))}
+            />
+
+            <TextField
+              select
+              label="Payment Mode"
+              size="small"
+              fullWidth
+              required
+              value={editForm.payment_mode}
+              onChange={(e) => setEditForm((prev) => ({ ...prev, payment_mode: e.target.value }))}
+            >
+              <MenuItem value="UPI">UPI (GPay/PhonePe)</MenuItem>
+              <MenuItem value="cash">Cash Payment</MenuItem>
+              <MenuItem value="cheque">Cheque Clearance</MenuItem>
+              <MenuItem value="bank">Bank IMPS/NEFT Transfer</MenuItem>
+            </TextField>
+
+            <TextField
+              label="Reference Number"
+              size="small"
+              fullWidth
+              placeholder="Cheque no., UTR, or Transaction ID"
+              value={editForm.reference_number}
+              onChange={(e) => setEditForm((prev) => ({ ...prev, reference_number: e.target.value }))}
+            />
+
+            <TextField
+              label="Notes"
+              size="small"
+              fullWidth
+              multiline
+              minRows={2}
+              value={editForm.notes}
+              onChange={(e) => setEditForm((prev) => ({ ...prev, notes: e.target.value }))}
+            />
+          </Box>
+        </form>
       </CommonModal>
     </Box>
   );

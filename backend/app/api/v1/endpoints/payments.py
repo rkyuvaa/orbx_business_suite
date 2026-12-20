@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import deps
-from app.schemas.transaction import InvoiceOut, PaymentOut, PaymentCreate, PaymentReceiptOut, PaymentReceiptListOut
+from app.schemas.transaction import InvoiceOut, PaymentOut, PaymentCreate, PaymentUpdate, PaymentReceiptOut, PaymentReceiptListOut
 from app.services.tx_services import TxServices
 
 router = APIRouter()
@@ -48,6 +48,17 @@ async def fetch_receipt_print(
 ):
     """Fetch printable transaction payment receipts."""
     return await TxServices.get_receipt(db, payment_id)
+
+
+@router.put("/{payment_id}", response_model=PaymentReceiptListOut)
+async def update_payment(
+    payment_id: UUID,
+    pay_data: PaymentUpdate,
+    db: AsyncSession = Depends(deps.get_db),
+    current_user = Depends(deps.PermissionChecker("payments", "create"))
+):
+    """Update a customer payment receipt and recalculate linked invoice status."""
+    return await TxServices.update_payment(db, payment_id, pay_data)
 
 
 @router.post("/{payment_id}/cancel")

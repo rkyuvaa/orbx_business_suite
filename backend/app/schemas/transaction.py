@@ -320,6 +320,14 @@ class PaymentCreate(BaseModel):
     notes: Optional[str] = None
 
 
+class PaymentUpdate(BaseModel):
+    payment_date: Optional[datetime] = None
+    payment_mode: Optional[str] = None
+    reference_number: Optional[str] = None
+    amount_paid: Optional[float] = None
+    notes: Optional[str] = None
+
+
 class PaymentOut(BaseModel):
     id: UUID
     customer_id: UUID

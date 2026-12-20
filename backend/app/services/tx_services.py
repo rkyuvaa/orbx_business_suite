@@ -18,7 +18,7 @@ from app.models.finance import Payment, PaymentReceipt, VendorPayment
 from app.schemas.transaction import (
     PurchaseOrderCreate, GRNCreate, PurchaseEntryCreate,
     StockTransactionCreate, SalesOrderCreate, InvoiceCreate,
-    PaymentCreate, StockTransferCreate, VendorPaymentCreate,
+    PaymentCreate, PaymentUpdate, StockTransferCreate, VendorPaymentCreate,
     CreditNoteCreate, DebitNoteCreate
 )
 
@@ -1288,6 +1288,61 @@ class TxServices:
         if not receipt:
             raise HTTPException(status_code=404, detail="Receipt not found.")
         return receipt
+
+    @staticmethod
+    async def update_payment(db: AsyncSession, payment_id: UUID, pay_data: PaymentUpdate) -> Payment:
+        """Update a customer payment record and recalculate the linked invoice status."""
+        q_pay = await db.execute(
+            select(Payment)
+            .filter(Payment.id == payment_id)
+            .options(
+                selectinload(Payment.invoice),
+                selectinload(Payment.customer),
+                selectinload(Payment.receipts),
+            )
+        )
+        payment = q_pay.scalar_one_or_none()
+        if not payment:
+            raise HTTPException(status_code=404, detail="Payment collection record not found.")
+
+        updates = pay_data.model_dump(exclude_unset=True)
+        if "amount_paid" in updates and updates["amount_paid"] is not None:
+            if updates["amount_paid"] <= 0:
+                raise HTTPException(status_code=400, detail="Amount paid must be greater than zero.")
+            payment.amount_paid = updates["amount_paid"]
+
+        if "payment_date" in updates and updates["payment_date"] is not None:
+            payment.payment_date = updates["payment_date"]
+        if "payment_mode" in updates and updates["payment_mode"]:
+            payment.payment_mode = updates["payment_mode"]
+        if "reference_number" in updates:
+            payment.reference_number = updates["reference_number"] or None
+        if "notes" in updates:
+            payment.notes = updates["notes"] or None
+
+        db.add(payment)
+        await db.flush()
+
+        if payment.invoice:
+            invoice = payment.invoice
+            q_rem = await db.execute(select(Payment).filter(Payment.invoice_id == invoice.id))
+            all_payments = q_rem.scalars().all()
+            total_paid = sum(p.amount_paid for p in all_payments)
+            if total_paid >= invoice.total_amount:
+                invoice.status = "Paid"
+            elif total_paid > 0:
+                invoice.status = "PartiallyPaid"
+            else:
+                invoice.status = "Unpaid"
+            db.add(invoice)
+
+        await db.commit()
+        await db.refresh(payment)
+
+        payment.customer_name = payment.customer.name if payment.customer else "Unknown"
+        payment.invoice_number = payment.invoice.invoice_number if payment.invoice else None
+        payment.receipt_number = payment.receipts[0].receipt_number if payment.receipts else None
+        return payment
 
     @staticmethod
     async def list_payments(db: AsyncSession, customer_id: Optional[UUID] = None) -> List[Payment]:
