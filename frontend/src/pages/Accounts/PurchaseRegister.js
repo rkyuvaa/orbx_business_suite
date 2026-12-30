@@ -43,7 +43,7 @@ const PurchaseRegister = () => {
       setFiltersLoading(true);
       try {
         const [suppliersRes, branchesRes] = await Promise.all([
-          apiClient.get('/suppliers'),
+          apiClient.get('/suppliers/'),
           apiClient.get('/admin/branches')
         ]);
         setSuppliers(suppliersRes.data);

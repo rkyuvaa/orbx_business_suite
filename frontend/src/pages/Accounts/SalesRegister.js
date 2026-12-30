@@ -43,7 +43,7 @@ const SalesRegister = () => {
       setFiltersLoading(true);
       try {
         const [customersRes, branchesRes] = await Promise.all([
-          apiClient.get('/customers'),
+          apiClient.get('/customers/'),
           apiClient.get('/admin/branches')
         ]);
         setCustomers(customersRes.data);
