@@ -668,7 +668,7 @@ const Sales = () => {
 
   const soTotalSum = soItems.reduce((acc, item) => acc + (parseInt(item.qty) || 0) * (parseFloat(item.rate) || 0), 0);
   const soTotalDiscount = soItems.reduce((acc, item) => acc + (parseFloat(item.discount_amount) || 0), 0);
-  const soTotalTax = soItems.reduce((acc, item) => acc + (((parseInt(item.qty) || 0) * (parseFloat(item.rate) || 0) - (parseFloat(item.discount_amount) || 0)) * (parseFloat(item.tax_rate) || 18) / 100), 0);
+  const soTotalTax = soItems.reduce((acc, item) => acc + (((parseInt(item.qty) || 0) * (parseFloat(item.rate) || 0) - (parseFloat(item.discount_amount) || 0)) * (parseFloat(item.tax_rate) || 0) / 100), 0);
 
   // Unified print data mapper
   const printData = (() => {
@@ -739,7 +739,7 @@ const Sales = () => {
       const rate = parseFloat(item.rate) || 0;
       const discount = parseFloat(item.discount_amount) || 0;
       const taxableValue = (rate * qty) - discount;
-      const gstRate = parseFloat(item.tax_rate) || 18;
+      const gstRate = parseFloat(item.tax_rate) || 0;
       const taxAmt = (item.tax_amount !== undefined && item.tax_amount !== null && item.tax_amount > 0)
         ? parseFloat(item.tax_amount)
         : (taxableValue * (gstRate / 100));
