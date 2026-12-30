@@ -280,7 +280,8 @@ async def run_backfill(commit: bool = False) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Backfill missing journal entries for historical transactions.")
-    parser.add_argument("--commit", action="store_true", help="Commit changes to the database (default is dry-run).")
+    parser.add_argument("--dry-run", action="store_true", help="Preview counts without writing changes (default).")
+    parser.add_argument("--commit", action="store_true", help="Commit changes to the database.")
     args = parser.parse_args()
     asyncio.run(run_backfill(commit=args.commit))
 
