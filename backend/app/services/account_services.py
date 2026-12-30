@@ -261,6 +261,31 @@ class AccountServices:
         return ledger
 
     @staticmethod
+    async def _check_period_lock(
+        db: AsyncSession,
+        entry_date: date,
+        branch_id: Optional[UUID] = None
+    ) -> None:
+        """Guard against posting or reversing entries on or before Company.books_locked_until."""
+        from app.models.business import Company, Branch
+
+        company = None
+        if branch_id:
+            q_br = await db.execute(select(Branch).filter(Branch.id == branch_id))
+            branch = q_br.scalar_one_or_none()
+            if branch:
+                q_co = await db.execute(select(Company).filter(Company.id == branch.company_id))
+                company = q_co.scalar_one_or_none()
+        if not company:
+            q_co = await db.execute(select(Company).filter(Company.is_active == True))
+            company = q_co.scalars().first()
+
+        if company and company.books_locked_until and entry_date <= company.books_locked_until:
+            raise ValueError(
+                f"Cannot post or reverse entries on or before locked period date {company.books_locked_until.isoformat()}."
+            )
+
+    @staticmethod
     async def post_journal_entry(
         db: AsyncSession,
         voucher_type_name: str,
@@ -269,12 +294,16 @@ class AccountServices:
         entry_date: date,
         lines: List[JournalEntryLine],
         user_id: UUID,
-        narration: Optional[str] = None
+        narration: Optional[str] = None,
+        branch_id: Optional[UUID] = None
     ) -> JournalEntry:
         """
         Posts a balanced double-entry journal entry to the ledger systems.
-        Validates that Dr == Cr and all line amounts are positive.
+        Validates period lock, Dr == Cr, and positive line amounts.
         """
+        # 0. Period Lock check
+        await AccountServices._check_period_lock(db, entry_date, branch_id=branch_id)
+
         # 1. Fetch VoucherType by name
         q_vt = await db.execute(select(VoucherType).filter(VoucherType.name == voucher_type_name))
         voucher_type = q_vt.scalar_one_or_none()
@@ -329,6 +358,7 @@ class AccountServices:
         entry = JournalEntry(
             id=uuid4(),
             voucher_type_id=voucher_type.id,
+            branch_id=branch_id,
             voucher_number=voucher_number,
             reference_id=reference_id,
             reference_type=reference_type,
@@ -384,6 +414,13 @@ class AccountServices:
                 detail="Cannot reverse journal entry with no lines."
             )
 
+        # Guard: check period lock for original entry date and reversal date
+        try:
+            await AccountServices._check_period_lock(db, entry.date, branch_id=entry.branch_id)
+            await AccountServices._check_period_lock(db, date.today(), branch_id=entry.branch_id)
+        except ValueError as e:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
         # Set original is_reversed = True
         entry.is_reversed = True
 
@@ -418,7 +455,8 @@ class AccountServices:
             entry_date=date.today(),
             lines=mirror_lines,
             user_id=user_id,
-            narration=mirror_narration
+            narration=mirror_narration,
+            branch_id=entry.branch_id
         )
         
         await db.flush()
@@ -597,7 +635,7 @@ class AccountServices:
         fy_start, _ = current_fy_dates()
         fy_tag = f"{str(fy_start.year)[2:]}{str(fy_start.year + 1)[2:]}"  # e.g. "2627"
         
-        for prefix in ["pmt", "rct", "jv", "ctr", "sls", "pur"]:
+        for prefix in ["pmt", "rct", "jv", "ctr", "sls", "pur", "cn", "dn"]:
             seq_name = f"voucher_seq_{prefix}_{fy_tag}"
             await db.execute(text(f"CREATE SEQUENCE IF NOT EXISTS {seq_name} START 1 INCREMENT 1"))
         

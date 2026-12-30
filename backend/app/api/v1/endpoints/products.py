@@ -6,11 +6,57 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core import deps
 from app.schemas.master import (
     ProductOut, ProductCreate, ProductUpdate,
-    ProductCategoryOut, ProductCategoryCreate
+    ProductCategoryOut, ProductCategoryCreate,
+    UomOut, UomCreate, UomUpdate
 )
 from app.services.master_services import MasterServices
 
 router = APIRouter()
+
+
+# ==========================================
+# UNIT OF MEASURE (UoM) ENDPOINTS
+# ==========================================
+@router.get("/uoms", response_model=List[UomOut])
+async def list_uoms(
+    include_inactive: bool = Query(False, description="Include inactive Units of Measure"),
+    db: AsyncSession = Depends(deps.get_db),
+    current_user = Depends(deps.PermissionChecker("masters", "view"))
+):
+    """List all Units of Measure."""
+    return await MasterServices.list_uoms(db, include_inactive=include_inactive)
+
+
+@router.post("/uoms", response_model=UomOut, status_code=status.HTTP_201_CREATED)
+async def create_uom(
+    uom_data: UomCreate,
+    db: AsyncSession = Depends(deps.get_db),
+    current_user = Depends(deps.PermissionChecker("masters", "create"))
+):
+    """Create a new Unit of Measure."""
+    return await MasterServices.create_uom(db, uom_data)
+
+
+@router.put("/uoms/{uom_id}", response_model=UomOut)
+async def update_uom(
+    uom_id: UUID,
+    uom_data: UomUpdate,
+    db: AsyncSession = Depends(deps.get_db),
+    current_user = Depends(deps.PermissionChecker("masters", "edit"))
+):
+    """Update an existing Unit of Measure."""
+    return await MasterServices.update_uom(db, uom_id, uom_data)
+
+
+@router.delete("/uoms/{uom_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_uom(
+    uom_id: UUID,
+    db: AsyncSession = Depends(deps.get_db),
+    current_user = Depends(deps.PermissionChecker("masters", "delete"))
+):
+    """Delete a non-system Unit of Measure not in use by any product."""
+    await MasterServices.delete_uom(db, uom_id)
+    return None
 
 
 # ==========================================

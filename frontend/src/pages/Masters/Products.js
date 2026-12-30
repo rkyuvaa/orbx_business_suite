@@ -33,6 +33,7 @@ const Products = () => {
   const [tabIndex, setTabIndex] = useState(0);
   const [products, setProducts] = useState([]);
   const [categories, setCategories] = useState([]);
+  const [uoms, setUoms] = useState([]);
   const [openProductModal, setOpenProductModal] = useState(false);
   const [openCategoryModal, setOpenCategoryModal] = useState(false);
   const [selectedProduct, setSelectedProduct] = useState(null);
@@ -54,12 +55,14 @@ const Products = () => {
   const loadData = async () => {
     setLoading(true);
     try {
-      const [pRes, cRes] = await Promise.all([
+      const [pRes, cRes, uRes] = await Promise.all([
         apiClient.get('/products/'),
-        apiClient.get('/products/categories')
+        apiClient.get('/products/categories'),
+        apiClient.get('/products/uoms')
       ]);
       setProducts(pRes.data);
       setCategories(cRes.data);
+      setUoms(uRes.data);
     } catch (err) {
       setError('Failed to load product/category information.');
     } finally {
@@ -288,12 +291,14 @@ const Products = () => {
     }] : [])
   ];
 
-  const uomOptions = [
-    { value: 'PCS', label: 'Pieces (PCS)' },
-    { value: 'KG', label: 'Kilograms (KG)' },
-    { value: 'LTR', label: 'Liters (LTR)' },
-    { value: 'BOX', label: 'Boxes (BOX)' },
-  ];
+  const uomOptions = uoms.length > 0
+    ? uoms.map((u) => ({ value: u.code, label: `${u.name} (${u.code})` }))
+    : [
+        { value: 'PCS', label: 'Pieces (PCS)' },
+        { value: 'KG', label: 'Kilograms (KG)' },
+        { value: 'LTR', label: 'Liters (LTR)' },
+        { value: 'BOX', label: 'Boxes (BOX)' },
+      ];
 
   const categoryOptions = categories.map((c) => ({
     value: c.id,

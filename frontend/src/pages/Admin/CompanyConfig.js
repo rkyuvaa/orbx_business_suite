@@ -7,6 +7,7 @@ import {
   Dialog, DialogTitle, DialogContent, DialogActions, TextField
 } from '@mui/material';
 import { Save as SaveIcon, CloudUpload as UploadIcon } from '@mui/icons-material';
+import { useSelector } from 'react-redux';
 
 import apiClient from '../../api/client';
 import PageHeader from '../../components/PageHeader';
@@ -22,6 +23,7 @@ const schema = yup.object().shape({
   phone: yup.string().required('Phone number is required'),
   address: yup.string().required('Company address is required'),
   financial_year_start: yup.string().required('FY Start date is required'),
+  books_locked_until: yup.string().nullable(),
   smtp_host: yup.string().nullable(),
   smtp_port: yup.number().nullable().transform((value) => (isNaN(value) ? null : value)).typeError('SMTP Port must be a number'),
   smtp_user: yup.string().nullable(),
@@ -36,6 +38,8 @@ const schema = yup.object().shape({
 });
 
 const CompanyConfig = () => {
+  const { user } = useSelector((state) => state.auth);
+  const isSuperAdmin = user?.role_name === 'Super Admin';
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
@@ -110,6 +114,9 @@ const CompanyConfig = () => {
       setError(null);
       // Exclude logo from regular update payload to avoid overwriting with path string
       const { logo, ...updateData } = data;
+      if (updateData.books_locked_until === '') {
+        updateData.books_locked_until = null;
+      }
       await apiClient.put('/admin/company', updateData);
       setSuccess(true);
     } catch (err) {
@@ -231,6 +238,13 @@ const CompanyConfig = () => {
             <FormInput name="email" control={control} label="Official Corporate Email" type="email" />
             <FormInput name="phone" control={control} label="Corporate Phone Number" />
             <FormInput name="financial_year_start" control={control} label="Financial Year Start Date (YYYY-MM-DD)" />
+            <FormInput
+              name="books_locked_until"
+              control={control}
+              label="Books Locked Until (Period Lock)"
+              type="date"
+              disabled={!isSuperAdmin}
+            />
             
             <Box sx={{ gridColumn: 'span 2' }}>
               <FormInput name="address" control={control} label="Registered Head Office Address" type="textarea" rows={3} />

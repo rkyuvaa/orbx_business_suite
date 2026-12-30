@@ -69,6 +69,7 @@ class Invoice(Base):
     print_ready_layout: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     reference_note: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     reference_date: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    journal_entry_id: Mapped[Optional[UUID]] = mapped_column(ForeignKey("journal_entries.id", ondelete="SET NULL"), nullable=True, index=True)
 
     # Relationships
     sales_order: Mapped[Optional["SalesOrder"]] = relationship(back_populates="invoices")
@@ -108,6 +109,7 @@ class CreditNote(Base):
     tax_amount: Mapped[float] = mapped_column(Float, default=0.0)
     total_amount: Mapped[float] = mapped_column(Float, default=0.0)
     status: Mapped[str] = mapped_column(String(30), default="Issued")  # Issued, Cancelled
+    journal_entry_id: Mapped[Optional[UUID]] = mapped_column(ForeignKey("journal_entries.id", ondelete="SET NULL"), nullable=True, index=True)
 
     # Relationships
     invoice: Mapped[Optional["Invoice"]] = relationship()

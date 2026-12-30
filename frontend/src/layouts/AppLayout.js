@@ -207,6 +207,9 @@ const AppLayout = () => {
     if (p.startsWith('/masters/products')) {
       return { title: 'Product Master', breadcrumbs: 'Dashboard > Product Master' };
     }
+    if (p.startsWith('/masters/uoms')) {
+      return { title: 'Units of Measure', breadcrumbs: 'Dashboard > Inventory > Units of Measure' };
+    }
     if (p.startsWith('/transactions/purchase')) {
       return { title: 'Purchase Module', breadcrumbs: 'Dashboard > Purchase Module' };
     }
@@ -292,11 +295,12 @@ const AppLayout = () => {
         { label: 'Supplier Master', icon: <PeopleIcon />, to: '/masters/suppliers' },
       ];
     }
-    if (path.startsWith('/transactions/inventory') || path.startsWith('/transactions/transfers') || path.startsWith('/masters/products')) {
+    if (path.startsWith('/transactions/inventory') || path.startsWith('/transactions/transfers') || path.startsWith('/masters/products') || path.startsWith('/masters/uoms')) {
       return [
         { label: 'Inventory Module', icon: <ProductIcon />, to: '/transactions/inventory' },
         { label: 'Stock Transfers / DC', icon: <DispatchIcon />, to: '/transactions/transfers' },
         { label: 'Product Master', icon: <ProductIcon />, to: '/masters/products' },
+        { label: 'Units of Measure', icon: <AdminIcon />, to: '/masters/uoms' },
       ];
     }
     if (path.startsWith('/transactions/sales') || path.startsWith('/masters/customers')) {

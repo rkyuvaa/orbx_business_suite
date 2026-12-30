@@ -129,6 +129,7 @@ class JournalEntryLine(BaseModel):
 class JournalEntryCreate(BaseModel):
     voucher_type_name: str
     date: date
+    branch_id: Optional[UUID] = None
     reference_id: Optional[UUID] = None
     reference_type: Optional[str] = None
     narration: Optional[str] = None
@@ -150,6 +151,8 @@ class JournalEntryLineOut(BaseModel):
 class JournalEntryOut(BaseModel):
     id: UUID
     voucher_type_id: UUID
+    branch_id: Optional[UUID] = None
+    voucher_number: Optional[str] = None
     reference_id: Optional[UUID] = None
     reference_type: Optional[str] = None
     date: date

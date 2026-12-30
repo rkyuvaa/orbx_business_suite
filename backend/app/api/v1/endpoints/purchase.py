@@ -123,7 +123,7 @@ async def cancel_purchase_entry(
     current_user = Depends(deps.PermissionChecker("purchase", "edit"))
 ):
     """Mark a Purchase Entry Bill as Cancelled."""
-    return await TxServices.cancel_purchase_entry(db, bill_id)
+    return await TxServices.cancel_purchase_entry(db, bill_id, user_id=current_user.id)
 
 
 # ==========================================
@@ -155,7 +155,7 @@ async def record_vendor_payment(
     current_user = Depends(deps.PermissionChecker("purchase", "create"))
 ):
     """Record a payment to a vendor."""
-    return await TxServices.record_vendor_payment(db, payment_data)
+    return await TxServices.record_vendor_payment(db, payment_data, user_id=current_user.id)
 
 
 @router.post("/payments/{payment_id}/cancel")
@@ -165,7 +165,7 @@ async def cancel_vendor_payment(
     current_user = Depends(deps.PermissionChecker("purchase", "edit"))
 ):
     """Cancel a vendor payment collection."""
-    await TxServices.cancel_vendor_payment(db, payment_id)
+    await TxServices.cancel_vendor_payment(db, payment_id, user_id=current_user.id)
     return {"detail": "Vendor payment cancelled successfully."}
 
 
@@ -209,7 +209,7 @@ async def delete_vendor_payment(
     current_user = Depends(deps.PermissionChecker("purchase", "delete"))
 ):
     """Delete a vendor payment."""
-    await TxServices.cancel_vendor_payment(db, payment_id)
+    await TxServices.cancel_vendor_payment(db, payment_id, user_id=current_user.id)
     return None
 
 
@@ -233,7 +233,7 @@ async def create_debit_note(
     current_user = Depends(deps.PermissionChecker("purchase", "create"))
 ):
     """Create a Debit Note against a Purchase Bill (Purchase Return)."""
-    return await TxServices.create_debit_note(db, dn_data)
+    return await TxServices.create_debit_note(db, dn_data, user_id=current_user.id)
 
 
 @router.delete("/debit-notes/{dn_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -243,5 +243,5 @@ async def delete_debit_note(
     current_user = Depends(deps.PermissionChecker("purchase", "delete"))
 ):
     """Delete/cancel a Debit Note and reverse all effects."""
-    await TxServices.delete_debit_note(db, dn_id)
+    await TxServices.delete_debit_note(db, dn_id, user_id=current_user.id)
     return None

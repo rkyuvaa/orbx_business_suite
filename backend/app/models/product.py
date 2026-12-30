@@ -1,9 +1,18 @@
 from typing import List, Optional
 from uuid import UUID
-from sqlalchemy import ForeignKey, String, Float
+from sqlalchemy import ForeignKey, String, Float, Boolean
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base_class import Base
+
+
+class UnitOfMeasure(Base):
+    __tablename__ = "units_of_measure"
+
+    code: Mapped[str] = mapped_column(String(20), unique=True, index=True)
+    name: Mapped[str] = mapped_column(String(100))
+    description: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    is_system: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
 class ProductCategory(Base):

@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, date
 from typing import List, Optional
 from uuid import UUID
 from pydantic import BaseModel, EmailStr, field_validator
@@ -14,6 +14,7 @@ class CompanyOut(BaseModel):
     email: Optional[EmailStr] = None
     phone: Optional[str] = None
     financial_year_start: Optional[str] = None
+    books_locked_until: Optional[date] = None
     state_code: Optional[str] = None
     smtp_host: Optional[str] = None
     smtp_port: Optional[int] = None
@@ -40,6 +41,7 @@ class CompanyUpdate(BaseModel):
     email: Optional[EmailStr] = None
     phone: Optional[str] = None
     financial_year_start: Optional[str] = None
+    books_locked_until: Optional[date] = None
     state_code: Optional[str] = None
     smtp_host: Optional[str] = None
     smtp_port: Optional[int] = None

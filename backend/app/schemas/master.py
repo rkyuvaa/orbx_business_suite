@@ -176,6 +176,47 @@ class SupplierOut(BaseModel):
         from_attributes = True
 
 
+# Unit of Measure Schemas
+class UomCreate(BaseModel):
+    code: str
+    name: str
+    description: Optional[str] = None
+
+    @field_validator("code", mode="before")
+    @classmethod
+    def normalize_code(cls, v):
+        if isinstance(v, str):
+            return v.strip().upper()
+        return v
+
+
+class UomUpdate(BaseModel):
+    code: Optional[str] = None
+    name: Optional[str] = None
+    description: Optional[str] = None
+    is_active: Optional[bool] = None
+
+    @field_validator("code", mode="before")
+    @classmethod
+    def normalize_code(cls, v):
+        if isinstance(v, str):
+            return v.strip().upper()
+        return v
+
+
+class UomOut(BaseModel):
+    id: UUID
+    code: str
+    name: str
+    description: Optional[str] = None
+    is_system: bool
+    is_active: bool
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
 # Category Schemas
 class ProductCategoryCreate(BaseModel):
     name: str

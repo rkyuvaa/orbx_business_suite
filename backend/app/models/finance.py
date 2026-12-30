@@ -17,6 +17,7 @@ class Payment(Base):
     reference_number: Mapped[Optional[str]] = mapped_column(String(50), nullable=True) # Cheque number, Transaction ID, etc.
     amount_paid: Mapped[float] = mapped_column(Float)
     notes: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    journal_entry_id: Mapped[Optional[UUID]] = mapped_column(ForeignKey("journal_entries.id", ondelete="SET NULL"), nullable=True, index=True)
 
     # Relationships
     customer: Mapped["Customer"] = relationship()
@@ -47,6 +48,7 @@ class VendorPayment(Base):
     reference_number: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
     amount_paid: Mapped[float] = mapped_column(Float)
     notes: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    journal_entry_id: Mapped[Optional[UUID]] = mapped_column(ForeignKey("journal_entries.id", ondelete="SET NULL"), nullable=True, index=True)
 
     # Relationships
     supplier: Mapped["Supplier"] = relationship()

@@ -55,7 +55,8 @@ class ComplianceService:
                   SUM(CASE WHEN jl.dr_cr = 'Cr' THEN jl.amount ELSE 0 END) AS total_cr
                 FROM journal_entry_lines jl
                 JOIN journal_entries je ON je.id = jl.journal_entry_id
-                WHERE je.is_active = true AND je.is_reversed = false AND je.date <= :as_of_date
+                WHERE je.is_active = true AND je.date <= :as_of_date
+                  AND (:branch_id IS NULL OR je.branch_id = :branch_id)
                 GROUP BY jl.ledger_id
               ) ja ON ja.ledger_id = la.id
               WHERE la.is_active = true
@@ -97,7 +98,8 @@ class ComplianceService:
                 SUM(CASE WHEN jl.dr_cr = 'Cr' THEN jl.amount ELSE 0 END) AS total_cr
               FROM journal_entry_lines jl
               JOIN journal_entries je ON je.id = jl.journal_entry_id
-              WHERE je.is_active = true AND je.is_reversed = false AND je.date <= :as_of_date
+              WHERE je.is_active = true AND je.date <= :as_of_date
+                AND (:branch_id IS NULL OR je.branch_id = :branch_id)
               GROUP BY jl.ledger_id
             ) ja ON ja.ledger_id = la.id
             WHERE la.is_active = true
@@ -105,26 +107,27 @@ class ComplianceService:
         """)
 
         # Execute queries
-        group_res = await db.execute(group_sql, {"as_of_date": as_of_date})
+        group_res = await db.execute(group_sql, {"as_of_date": as_of_date, "branch_id": branch_id})
         groups_raw = group_res.all()
 
-        ledger_res = await db.execute(ledger_sql, {"as_of_date": as_of_date})
+        ledger_res = await db.execute(ledger_sql, {"as_of_date": as_of_date, "branch_id": branch_id})
         ledgers_raw = ledger_res.all()
 
         # 3. Calculate Period Net Profit/Loss to bridge Balance Sheet (Reserves & Surplus)
         # Income less Expenses up to as_of_date
         pl_sql = text("""
             SELECT
-              SUM(CASE WHEN ag.nature = 'Credit' THEN jl.amount ELSE -jl.amount END) AS net_profit
+              SUM(CASE WHEN jl.dr_cr = 'Cr' THEN jl.amount ELSE -jl.amount END) AS net_profit
             FROM journal_entry_lines jl
             JOIN journal_entries je ON je.id = jl.journal_entry_id
             JOIN ledger_accounts la ON la.id = jl.ledger_id
             JOIN account_groups ag ON ag.id = la.group_id
-            WHERE je.is_active = true AND je.is_reversed = false AND je.date <= :as_of_date
+            WHERE je.is_active = true AND je.date <= :as_of_date
+              AND (:branch_id IS NULL OR je.branch_id = :branch_id)
               AND (ag.id = '40000000-0000-0000-0000-000000000004' OR ag.parent_id = '40000000-0000-0000-0000-000000000004'
                 OR ag.id = '50000000-0000-0000-0000-000000000005' OR ag.parent_id = '50000000-0000-0000-0000-000000000005')
         """)
-        pl_res = await db.execute(pl_sql, {"as_of_date": as_of_date})
+        pl_res = await db.execute(pl_sql, {"as_of_date": as_of_date, "branch_id": branch_id})
         current_period_profit = Decimal(str(pl_res.scalar() or 0.00))
 
         # Build structures
@@ -249,7 +252,8 @@ class ComplianceService:
                   SUM(CASE WHEN jl.dr_cr = 'Cr' THEN jl.amount ELSE 0 END) AS period_cr
                 FROM journal_entry_lines jl
                 JOIN journal_entries je ON je.id = jl.journal_entry_id
-                WHERE je.is_active = true AND je.is_reversed = false AND je.date BETWEEN :start_date AND :end_date
+                WHERE je.is_active = true AND je.date BETWEEN :start_date AND :end_date
+                  AND (:branch_id IS NULL OR je.branch_id = :branch_id)
                 GROUP BY jl.ledger_id
               ) ja ON ja.ledger_id = la.id
               WHERE la.is_active = true
@@ -292,7 +296,8 @@ class ComplianceService:
             JOIN journal_entry_lines jl ON jl.ledger_id = la.id
             JOIN journal_entries je ON je.id = jl.journal_entry_id
             JOIN account_groups ag ON ag.id = la.group_id
-            WHERE je.is_active = true AND je.is_reversed = false AND je.date BETWEEN :start_date AND :end_date
+            WHERE je.is_active = true AND je.date BETWEEN :start_date AND :end_date
+              AND (:branch_id IS NULL OR je.branch_id = :branch_id)
               AND (ag.id = '40000000-0000-0000-0000-000000000004' OR ag.parent_id = '40000000-0000-0000-0000-000000000004'
                 OR ag.id = '50000000-0000-0000-0000-000000000005' OR ag.parent_id = '50000000-0000-0000-0000-000000000005')
             GROUP BY la.id, la.code, la.name, la.group_id
@@ -300,10 +305,10 @@ class ComplianceService:
             ORDER BY la.name
         """)
 
-        group_res = await db.execute(group_sql, {"start_date": start_date, "end_date": end_date})
+        group_res = await db.execute(group_sql, {"start_date": start_date, "end_date": end_date, "branch_id": branch_id})
         groups_raw = group_res.all()
 
-        ledger_res = await db.execute(ledger_sql, {"start_date": start_date, "end_date": end_date})
+        ledger_res = await db.execute(ledger_sql, {"start_date": start_date, "end_date": end_date, "branch_id": branch_id})
         ledgers_raw = ledger_res.all()
 
         ledgers_by_group = {}
@@ -388,7 +393,7 @@ class ComplianceService:
                 SUM(CASE WHEN jl.dr_cr = 'Cr' THEN jl.amount ELSE 0 END) AS total_cr
               FROM journal_entry_lines jl
               JOIN journal_entries je ON je.id = jl.journal_entry_id
-              WHERE je.is_active = true AND je.is_reversed = false AND je.date <= :end_date
+              WHERE je.is_active = true AND je.date <= :end_date
               GROUP BY jl.ledger_id
             ) ja ON ja.ledger_id = la.id
             WHERE la.is_active = true AND gp.ancestor_id = CAST(:group_id AS UUID)
@@ -546,7 +551,7 @@ class ComplianceService:
               FROM journal_entry_lines jl
               JOIN ledger_accounts la ON la.id = jl.ledger_id
               JOIN journal_entries je ON je.id = jl.journal_entry_id
-              WHERE je.is_active = true AND je.is_reversed = false AND je.date BETWEEN :start_date AND :end_date
+              WHERE je.is_active = true AND je.date BETWEEN :start_date AND :end_date
                 AND la.group_id IN (
                   SELECT id FROM account_groups
                   WHERE id = '12300000-0000-0000-0000-000000000001' 

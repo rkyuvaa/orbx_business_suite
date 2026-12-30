@@ -37,7 +37,7 @@ async def record_payment_update(
     current_user = Depends(deps.PermissionChecker("payments", "create"))
 ):
     """Log a customer payment against outstanding invoices and auto-spawn printable receipts."""
-    return await TxServices.create_payment(db, pay_data)
+    return await TxServices.create_payment(db, pay_data, user_id=current_user.id)
 
 
 @router.get("/receipts/{payment_id}", response_model=PaymentReceiptOut)
@@ -58,7 +58,7 @@ async def update_payment(
     current_user = Depends(deps.PermissionChecker("payments", "create"))
 ):
     """Update a customer payment receipt and recalculate linked invoice status."""
-    return await TxServices.update_payment(db, payment_id, pay_data)
+    return await TxServices.update_payment(db, payment_id, pay_data, user_id=current_user.id)
 
 
 @router.post("/{payment_id}/cancel")
@@ -68,7 +68,7 @@ async def cancel_payment(
     current_user = Depends(deps.PermissionChecker("payments", "create"))
 ):
     """Cancel and reverse a Customer Payment collection."""
-    await TxServices.cancel_payment(db, payment_id)
+    await TxServices.cancel_payment(db, payment_id, user_id=current_user.id)
     return {"status": "success", "message": "Payment cancelled successfully"}
 
 
@@ -79,5 +79,5 @@ async def delete_customer_payment(
     current_user = Depends(deps.PermissionChecker("payments", "delete"))
 ):
     """Delete a customer payment record."""
-    await TxServices.cancel_payment(db, payment_id)
+    await TxServices.cancel_payment(db, payment_id, user_id=current_user.id)
     return None

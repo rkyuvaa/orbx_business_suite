@@ -8,7 +8,8 @@ from app.schemas.accounts import (
     AccountGroupCreate, AccountGroupOut, AccountGroupHierarchyOut,
     LedgerAccountCreate, LedgerAccountOut,
     VoucherTypeCreate, VoucherTypeOut,
-    BalanceValidationRequest, OpeningBalanceTallyOut, JournalEntryOut
+    BalanceValidationRequest, OpeningBalanceTallyOut,
+    JournalEntryCreate, JournalEntryOut
 )
 from app.services.account_services import AccountServices
 
@@ -166,6 +167,48 @@ async def validate_opening_balances(
 # ==========================================
 # JOURNAL ENTRY ROUTERS
 # ==========================================
+@router.post("/journal-entries", response_model=JournalEntryOut, status_code=status.HTTP_201_CREATED)
+async def create_journal_entry(
+    entry_data: JournalEntryCreate,
+    db: AsyncSession = Depends(deps.get_db),
+    current_user = Depends(deps.PermissionChecker("accounts", "create"))
+):
+    """Create a manual balanced double-entry Journal / Contra / Payment / Receipt voucher."""
+    from sqlalchemy.future import select
+    from sqlalchemy.orm import selectinload
+    from app.models.accounts import JournalEntry
+
+    if not entry_data.lines or len(entry_data.lines) < 2:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="A journal entry must contain at least two lines."
+        )
+
+    try:
+        entry = await AccountServices.post_journal_entry(
+            db=db,
+            voucher_type_name=entry_data.voucher_type_name,
+            reference_id=entry_data.reference_id,
+            reference_type=entry_data.reference_type or "ManualJournal",
+            entry_date=entry_data.date,
+            lines=entry_data.lines,
+            user_id=current_user.id,
+            narration=entry_data.narration,
+            branch_id=entry_data.branch_id,
+        )
+        await db.commit()
+    except ValueError as e:
+        await db.rollback()
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+    q = await db.execute(
+        select(JournalEntry)
+        .filter(JournalEntry.id == entry.id)
+        .options(selectinload(JournalEntry.lines))
+    )
+    return q.scalar_one()
+
+
 @router.post("/journal-entries/{entry_id}/reverse", response_model=JournalEntryOut)
 async def reverse_journal_entry(
     entry_id: UUID,

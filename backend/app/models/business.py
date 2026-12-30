@@ -1,6 +1,7 @@
+from datetime import date
 from typing import List, Optional
 from uuid import UUID
-from sqlalchemy import ForeignKey, String, Float, JSON
+from sqlalchemy import ForeignKey, String, Float, JSON, Date
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base_class import Base
@@ -17,6 +18,7 @@ class Company(Base):
     email: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     phone: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     financial_year_start: Mapped[Optional[str]] = mapped_column(String(10), nullable=True) # e.g. "2026-04-01"
+    books_locked_until: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     state_code: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)
 
     # Company Bank Details

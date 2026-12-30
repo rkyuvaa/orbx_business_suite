@@ -14,6 +14,7 @@ import Dashboard from '../pages/Dashboard';
 import Customers from '../pages/Masters/Customers';
 import Suppliers from '../pages/Masters/Suppliers';
 import Products from '../pages/Masters/Products';
+import UnitsOfMeasure from '../pages/Masters/UnitsOfMeasure';
 
 // Transactions Module Pages
 import Purchase from '../pages/Transactions/Purchase';
@@ -78,6 +79,7 @@ const AppRoutes = () => {
           <Route path="customers" element={<Customers />} />
           <Route path="suppliers" element={<Suppliers />} />
           <Route path="products" element={<Products />} />
+          <Route path="uoms" element={<UnitsOfMeasure />} />
           <Route path="*" element={<Navigate to="customers" replace />} />
         </Route>
 

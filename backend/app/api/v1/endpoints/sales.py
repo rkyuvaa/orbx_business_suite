@@ -65,7 +65,7 @@ async def generate_invoice(
     current_user = Depends(deps.PermissionChecker("sales", "create"))
 ):
     """Generate a sequential Tax Invoice with automatic CGST+SGST/IGST breakdown."""
-    return await TxServices.create_invoice(db, inv_data)
+    return await TxServices.create_invoice(db, inv_data, user_id=current_user.id)
 
 
 @router.put("/so/{so_id}", response_model=SalesOrderOut)
@@ -96,7 +96,7 @@ async def cancel_invoice(
     current_user = Depends(deps.PermissionChecker("sales", "edit"))
 ):
     """Mark a Tax Invoice as Cancelled and reverse stock updates."""
-    return await TxServices.cancel_invoice(db, invoice_id)
+    return await TxServices.cancel_invoice(db, invoice_id, user_id=current_user.id)
 
 
 @router.delete("/so/{so_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -117,7 +117,7 @@ async def delete_invoice(
     current_user = Depends(deps.PermissionChecker("sales", "delete"))
 ):
     """Delete an invoice."""
-    await TxServices.delete_invoice(db, invoice_id)
+    await TxServices.delete_invoice(db, invoice_id, user_id=current_user.id)
     return None
 
 
@@ -343,7 +343,7 @@ async def create_credit_note(
     current_user = Depends(deps.PermissionChecker("sales", "create"))
 ):
     """Create a Credit Note against a Tax Invoice (Sales Return)."""
-    return await TxServices.create_credit_note(db, cn_data)
+    return await TxServices.create_credit_note(db, cn_data, user_id=current_user.id)
 
 
 @router.delete("/credit-notes/{cn_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -353,5 +353,5 @@ async def delete_credit_note(
     current_user = Depends(deps.PermissionChecker("sales", "delete"))
 ):
     """Delete/cancel a Credit Note and reverse all effects."""
-    await TxServices.delete_credit_note(db, cn_id)
+    await TxServices.delete_credit_note(db, cn_id, user_id=current_user.id)
     return None

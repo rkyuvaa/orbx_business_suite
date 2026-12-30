@@ -169,6 +169,7 @@ class DebitNote(Base):
     tax_amount: Mapped[float] = mapped_column(Float, default=0.0)
     total_amount: Mapped[float] = mapped_column(Float, default=0.0)
     status: Mapped[str] = mapped_column(String(30), default="Issued")  # Issued, Cancelled
+    journal_entry_id: Mapped[Optional[UUID]] = mapped_column(ForeignKey("journal_entries.id", ondelete="SET NULL"), nullable=True, index=True)
 
     # Relationships
     purchase_entry: Mapped[Optional["PurchaseEntry"]] = relationship()

@@ -944,7 +944,7 @@ class ReportService:
                 SUM(CASE WHEN jl.dr_cr='Cr' AND je.date BETWEEN :start_date AND :end_date THEN jl.amount ELSE 0 END) AS period_cr
               FROM journal_entry_lines jl
               JOIN journal_entries je ON je.id = jl.journal_entry_id
-              WHERE je.is_active = true AND je.is_reversed = false
+              WHERE je.is_active = true
               GROUP BY jl.ledger_id
             )
             SELECT 
@@ -1088,7 +1088,7 @@ class ReportService:
                     SUM(CASE WHEN jl.dr_cr = 'Cr' THEN jl.amount ELSE 0 END) as pre_cr
                 FROM journal_entry_lines jl
                 JOIN journal_entries je ON je.id = jl.journal_entry_id
-                WHERE je.is_active = true AND je.is_reversed = false AND jl.ledger_id = :ledger_id AND je.date < :start_date
+                WHERE je.is_active = true AND jl.ledger_id = :ledger_id AND je.date < :start_date
             """),
             {"ledger_id": ledger_id, "start_date": start_date}
         )
@@ -1759,7 +1759,7 @@ class ReportService:
                 SUM(CASE WHEN jl.dr_cr = 'Cr' THEN jl.amount ELSE 0 END) AS total_cr
               FROM journal_entry_lines jl
               JOIN journal_entries je ON je.id = jl.journal_entry_id
-              WHERE je.is_active = true AND je.is_reversed = false AND je.date <= :prev_day
+              WHERE je.is_active = true AND je.date <= :prev_day
               GROUP BY jl.ledger_id
             ) ja ON ja.ledger_id = la.id
             WHERE la.id = ANY(:ledger_ids)
@@ -1785,7 +1785,7 @@ class ReportService:
             FROM journal_entry_lines jl
             JOIN journal_entries je ON je.id = jl.journal_entry_id
             JOIN ledger_accounts la ON la.id = jl.ledger_id
-            WHERE je.is_active = true AND je.is_reversed = false 
+            WHERE je.is_active = true 
               AND je.date BETWEEN :start_date AND :end_date
               AND jl.ledger_id = ANY(:ledger_ids)
             ORDER BY je.date ASC, je.voucher_number ASC
@@ -1895,7 +1895,7 @@ class ReportService:
                 SUM(CASE WHEN jl.dr_cr = 'Cr' THEN jl.amount ELSE 0 END) AS total_cr
               FROM journal_entry_lines jl
               JOIN journal_entries je ON je.id = jl.journal_entry_id
-              WHERE je.is_active = true AND je.is_reversed = false AND je.date <= :prev_day
+              WHERE je.is_active = true AND je.date <= :prev_day
               GROUP BY jl.ledger_id
             ) ja ON ja.ledger_id = la.id
             WHERE la.id = ANY(:ledger_ids)
@@ -1921,7 +1921,7 @@ class ReportService:
             FROM journal_entry_lines jl
             JOIN journal_entries je ON je.id = jl.journal_entry_id
             JOIN ledger_accounts la ON la.id = jl.ledger_id
-            WHERE je.is_active = true AND je.is_reversed = false 
+            WHERE je.is_active = true 
               AND je.date BETWEEN :start_date AND :end_date
               AND jl.ledger_id = ANY(:ledger_ids)
             ORDER BY je.date ASC, je.voucher_number ASC
@@ -1994,7 +1994,7 @@ class ReportService:
         # Count total
         count_sql = text("""
             SELECT COUNT(je.id) FROM journal_entries je
-            WHERE je.is_active = true AND je.is_reversed = false
+            WHERE je.is_active = true
               AND je.date BETWEEN :start_date AND :end_date
         """)
         count_res = await db.execute(count_sql, {"start_date": start_date, "end_date": end_date})
@@ -2010,7 +2010,7 @@ class ReportService:
               vt.name AS voucher_type
             FROM journal_entries je
             JOIN voucher_types vt ON vt.id = je.voucher_type_id
-            WHERE je.is_active = true AND je.is_reversed = false
+            WHERE je.is_active = true
               AND je.date BETWEEN :start_date AND :end_date
             ORDER BY je.date DESC, je.voucher_number DESC
             OFFSET :skip LIMIT :limit

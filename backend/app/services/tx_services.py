@@ -188,6 +188,34 @@ class TxServices:
         return changed
 
     # ==========================================
+    # CORE ACCOUNTING HELPERS
+    # ==========================================
+    @staticmethod
+    def _resolve_payment_mode_ledger(payment_mode: Optional[str]) -> UUID:
+        """Map payment mode to Cash in Hand or Bank Account ledger."""
+        from app.core.account_constants import DEFAULT_CASH_LEDGER_ID, DEFAULT_BANK_LEDGER_ID
+        if (payment_mode or "").strip().lower() == "cash":
+            return DEFAULT_CASH_LEDGER_ID
+        return DEFAULT_BANK_LEDGER_ID
+
+    @staticmethod
+    async def _reverse_linked_journal(
+        db: AsyncSession,
+        journal_entry_id: Optional[UUID],
+        user_id: UUID
+    ) -> None:
+        """Reverse a linked journal entry if it exists and has not already been reversed."""
+        if not journal_entry_id:
+            return
+        from app.models.accounts import JournalEntry
+        from app.services.account_services import AccountServices
+
+        q_je = await db.execute(select(JournalEntry).filter(JournalEntry.id == journal_entry_id))
+        je = q_je.scalar_one_or_none()
+        if je and not je.is_reversed:
+            await AccountServices.reverse_journal_entry(db, je.id, user_id)
+
+    # ==========================================
     # CORE STOCK HELPER METHODS
     # ==========================================
     @staticmethod
@@ -596,14 +624,31 @@ class TxServices:
             db.add(entry)
             await db.flush()  # Obtain entry.id and fill billing_date default if not supplied
 
-            # Prepare balanced journal entry lines
+            # Prepare balanced journal entry lines (with CGST/SGST/IGST & TDS splits)
+            from app.core.account_constants import (
+                DEFAULT_TDS_PAYABLE_LEDGER_ID,
+                DEFAULT_CGST_INPUT_LEDGER_ID,
+                DEFAULT_SGST_INPUT_LEDGER_ID,
+                DEFAULT_IGST_INPUT_LEDGER_ID,
+            )
+
             subtotal_dec = Decimal(str(round(entry.subtotal, 2))) if entry.subtotal > 0 else Decimal("0.00")
             tax_dec = Decimal(str(round(entry.tax_amount, 2))) if entry.tax_amount > 0 else Decimal("0.00")
+            cgst_dec = Decimal(str(round(float(entry.cgst_amount or 0), 2)))
+            sgst_dec = Decimal(str(round(float(entry.sgst_amount or 0), 2)))
+            igst_dec = Decimal(str(round(float(entry.igst_amount or 0), 2)))
+            tds_dec = Decimal(str(round(float(entry.tds_amount or 0), 2))) if (entry.tds_amount or 0) > 0 else Decimal("0.00")
             total_dec = Decimal(str(round(entry.total_amount, 2))) if entry.total_amount > 0 else Decimal("0.00")
 
-            dr_sum = subtotal_dec + tax_dec
+            split_tax_sum = cgst_dec + sgst_dec + igst_dec
+            effective_tax_dec = split_tax_sum if split_tax_sum > 0 else tax_dec
+            dr_sum = subtotal_dec + effective_tax_dec
             if dr_sum > 0 and (total_dec == Decimal("0.00") or abs(total_dec - dr_sum) <= Decimal("1.00")):
                 total_dec = dr_sum
+
+            if tds_dec > total_dec:
+                raise HTTPException(status_code=400, detail="TDS amount cannot exceed total bill amount.")
+            net_payable_dec = total_dec - tds_dec
 
             journal_lines = []
             
@@ -618,8 +663,36 @@ class TxServices:
                     )
                 )
 
-            # GST Input Tax Debit
-            if tax_dec > 0:
+            # GST Input Tax Debit (CGST/SGST/IGST split when available)
+            if split_tax_sum > 0:
+                if cgst_dec > 0:
+                    journal_lines.append(
+                        JournalEntryLine(
+                            ledger_id=DEFAULT_CGST_INPUT_LEDGER_ID,
+                            dr_cr="Dr",
+                            amount=cgst_dec,
+                            narration=f"CGST input tax on purchase {entry.invoice_number}"
+                        )
+                    )
+                if sgst_dec > 0:
+                    journal_lines.append(
+                        JournalEntryLine(
+                            ledger_id=DEFAULT_SGST_INPUT_LEDGER_ID,
+                            dr_cr="Dr",
+                            amount=sgst_dec,
+                            narration=f"SGST input tax on purchase {entry.invoice_number}"
+                        )
+                    )
+                if igst_dec > 0:
+                    journal_lines.append(
+                        JournalEntryLine(
+                            ledger_id=DEFAULT_IGST_INPUT_LEDGER_ID,
+                            dr_cr="Dr",
+                            amount=igst_dec,
+                            narration=f"IGST input tax on purchase {entry.invoice_number}"
+                        )
+                    )
+            elif tax_dec > 0:
                 journal_lines.append(
                     JournalEntryLine(
                         ledger_id=tax_ledger_id,
@@ -629,13 +702,24 @@ class TxServices:
                     )
                 )
 
-            # Supplier Payable Credit
-            if total_dec > 0:
+            # TDS Payable Credit
+            if tds_dec > 0:
+                journal_lines.append(
+                    JournalEntryLine(
+                        ledger_id=DEFAULT_TDS_PAYABLE_LEDGER_ID,
+                        dr_cr="Cr",
+                        amount=tds_dec,
+                        narration=f"TDS ({entry.tds_section or 'N/A'}) deducted on bill {entry.invoice_number}"
+                    )
+                )
+
+            # Supplier Payable Credit (net of TDS)
+            if net_payable_dec > 0:
                 journal_lines.append(
                     JournalEntryLine(
                         ledger_id=payable_ledger_id,
                         dr_cr="Cr",
-                        amount=total_dec,
+                        amount=net_payable_dec,
                         narration=f"Accounts payable to supplier for bill {entry.invoice_number}"
                     )
                 )
@@ -654,7 +738,8 @@ class TxServices:
                     entry_date=billing_date,
                     lines=journal_lines,
                     user_id=user_id,
-                    narration=f"Journal entry for purchase invoice {entry.invoice_number}"
+                    narration=f"Journal entry for purchase invoice {entry.invoice_number}",
+                    branch_id=entry.branch_id
                 )
                 entry.journal_entry_id = journal.id
 
@@ -970,7 +1055,7 @@ class TxServices:
         return o
 
     @staticmethod
-    async def create_invoice(db: AsyncSession, inv_data: InvoiceCreate) -> Invoice:
+    async def create_invoice(db: AsyncSession, inv_data: InvoiceCreate, user_id: UUID) -> Invoice:
         """
         Create a Tax Invoice from a Sales Order.
         Auto-generates sequential invoice numbers and calculates GST breakup (CGST+SGST or IGST).
@@ -1085,6 +1170,106 @@ class TxServices:
             )
             db.add(inv_item)
         await TxServices.sync_branch_sequence(db, branch.id, "invoice")
+
+        # Auto-post balanced Sales Journal Entry (with CGST/SGST/IGST split)
+        from decimal import Decimal
+        from app.core.account_constants import (
+            DEFAULT_SUNDRY_DEBTORS_LEDGER_ID,
+            DEFAULT_SALES_LEDGER_ID,
+            DEFAULT_GST_OUTPUT_LEDGER_ID,
+            DEFAULT_CGST_OUTPUT_LEDGER_ID,
+            DEFAULT_SGST_OUTPUT_LEDGER_ID,
+            DEFAULT_IGST_OUTPUT_LEDGER_ID,
+        )
+        from app.services.account_services import AccountServices
+        from app.schemas.accounts import JournalEntryLine
+
+        net_sales_dec = Decimal(str(round(max(0.0, invoice.subtotal - invoice.discount_amount), 2)))
+        tax_dec = Decimal(str(round(invoice.tax_amount, 2))) if invoice.tax_amount > 0 else Decimal("0.00")
+        inv_cgst_dec = Decimal(str(round(float(cgst or 0), 2)))
+        inv_sgst_dec = Decimal(str(round(float(sgst or 0), 2)))
+        inv_igst_dec = Decimal(str(round(float(igst or 0), 2)))
+        inv_split_sum = inv_cgst_dec + inv_sgst_dec + inv_igst_dec
+        effective_inv_tax = inv_split_sum if inv_split_sum > 0 else tax_dec
+
+        total_dec = Decimal(str(round(invoice.total_amount, 2))) if invoice.total_amount > 0 else Decimal("0.00")
+        cr_sum = net_sales_dec + effective_inv_tax
+        if cr_sum > 0 and (total_dec == Decimal("0.00") or abs(total_dec - cr_sum) <= Decimal("1.00")):
+            total_dec = cr_sum
+
+        journal_lines = []
+        if total_dec > 0:
+            journal_lines.append(
+                JournalEntryLine(
+                    ledger_id=DEFAULT_SUNDRY_DEBTORS_LEDGER_ID,
+                    dr_cr="Dr",
+                    amount=total_dec,
+                    narration=f"Accounts receivable for invoice {invoice_no}"
+                )
+            )
+        if net_sales_dec > 0:
+            journal_lines.append(
+                JournalEntryLine(
+                    ledger_id=DEFAULT_SALES_LEDGER_ID,
+                    dr_cr="Cr",
+                    amount=net_sales_dec,
+                    narration=f"Sales revenue for invoice {invoice_no}"
+                )
+            )
+        if inv_split_sum > 0:
+            if inv_cgst_dec > 0:
+                journal_lines.append(
+                    JournalEntryLine(
+                        ledger_id=DEFAULT_CGST_OUTPUT_LEDGER_ID,
+                        dr_cr="Cr",
+                        amount=inv_cgst_dec,
+                        narration=f"CGST output tax on invoice {invoice_no}"
+                    )
+                )
+            if inv_sgst_dec > 0:
+                journal_lines.append(
+                    JournalEntryLine(
+                        ledger_id=DEFAULT_SGST_OUTPUT_LEDGER_ID,
+                        dr_cr="Cr",
+                        amount=inv_sgst_dec,
+                        narration=f"SGST output tax on invoice {invoice_no}"
+                    )
+                )
+            if inv_igst_dec > 0:
+                journal_lines.append(
+                    JournalEntryLine(
+                        ledger_id=DEFAULT_IGST_OUTPUT_LEDGER_ID,
+                        dr_cr="Cr",
+                        amount=inv_igst_dec,
+                        narration=f"IGST output tax on invoice {invoice_no}"
+                    )
+                )
+        elif tax_dec > 0:
+            journal_lines.append(
+                JournalEntryLine(
+                    ledger_id=DEFAULT_GST_OUTPUT_LEDGER_ID,
+                    dr_cr="Cr",
+                    amount=tax_dec,
+                    narration=f"GST output tax on invoice {invoice_no}"
+                )
+            )
+
+        if journal_lines:
+            inv_date = invoice.date.date() if isinstance(invoice.date, datetime) else (invoice.date or date.today())
+            journal = await AccountServices.post_journal_entry(
+                db=db,
+                voucher_type_name="Sales",
+                reference_id=invoice.id,
+                reference_type="Invoice",
+                entry_date=inv_date,
+                lines=journal_lines,
+                user_id=user_id,
+                narration=f"Journal entry for sales invoice {invoice_no}",
+                branch_id=invoice.branch_id
+            )
+            invoice.journal_entry_id = journal.id
+            db.add(invoice)
+
         await db.commit()
 
         # Re-fetch
@@ -1202,7 +1387,7 @@ class TxServices:
         return invoices
 
     @staticmethod
-    async def create_payment(db: AsyncSession, pay_data: PaymentCreate) -> Payment:
+    async def create_payment(db: AsyncSession, pay_data: PaymentCreate, user_id: UUID) -> Payment:
         """
         Record a customer payment against an invoice.
         Creates a Payment log, updates invoice status (Paid/PartiallyPaid), and auto-generates a receipt.
@@ -1272,6 +1457,43 @@ class TxServices:
         if branch:
             await TxServices.sync_branch_sequence(db, branch.id, "receipt")
 
+        # Auto-post balanced Receipt Journal Entry (Dr Cash/Bank -> Cr Sundry Debtors)
+        from decimal import Decimal
+        from app.core.account_constants import DEFAULT_SUNDRY_DEBTORS_LEDGER_ID
+        from app.services.account_services import AccountServices
+        from app.schemas.accounts import JournalEntryLine
+
+        amt_dec = Decimal(str(round(payment.amount_paid, 2)))
+        if amt_dec > 0:
+            cash_bank_ledger_id = TxServices._resolve_payment_mode_ledger(payment.payment_mode)
+            pay_date = payment.payment_date.date() if isinstance(payment.payment_date, datetime) else (payment.payment_date or date.today())
+            journal = await AccountServices.post_journal_entry(
+                db=db,
+                voucher_type_name="Receipt",
+                reference_id=payment.id,
+                reference_type="Payment",
+                entry_date=pay_date,
+                lines=[
+                    JournalEntryLine(
+                        ledger_id=cash_bank_ledger_id,
+                        dr_cr="Dr",
+                        amount=amt_dec,
+                        narration=f"Customer receipt {rcpt_no} ({payment.payment_mode})"
+                    ),
+                    JournalEntryLine(
+                        ledger_id=DEFAULT_SUNDRY_DEBTORS_LEDGER_ID,
+                        dr_cr="Cr",
+                        amount=amt_dec,
+                        narration=f"Settlement from customer for receipt {rcpt_no}"
+                    ),
+                ],
+                user_id=user_id,
+                narration=f"Journal entry for customer receipt {rcpt_no}",
+                branch_id=branch.id if branch else None
+            )
+            payment.journal_entry_id = journal.id
+            db.add(payment)
+
         await db.commit()
         await db.refresh(payment)
         return payment
@@ -1290,7 +1512,7 @@ class TxServices:
         return receipt
 
     @staticmethod
-    async def update_payment(db: AsyncSession, payment_id: UUID, pay_data: PaymentUpdate) -> Payment:
+    async def update_payment(db: AsyncSession, payment_id: UUID, pay_data: PaymentUpdate, user_id: UUID) -> Payment:
         """Update a customer payment record and recalculate the linked invoice status."""
         q_pay = await db.execute(
             select(Payment)
@@ -1304,6 +1526,9 @@ class TxServices:
         payment = q_pay.scalar_one_or_none()
         if not payment:
             raise HTTPException(status_code=404, detail="Payment collection record not found.")
+
+        old_amount = payment.amount_paid
+        old_mode = payment.payment_mode
 
         updates = pay_data.model_dump(exclude_unset=True)
         if "amount_paid" in updates and updates["amount_paid"] is not None:
@@ -1322,6 +1547,46 @@ class TxServices:
 
         db.add(payment)
         await db.flush()
+
+        # Re-post Receipt JE if amount or payment mode changed
+        if payment.amount_paid != old_amount or payment.payment_mode != old_mode:
+            from decimal import Decimal
+            from app.core.account_constants import DEFAULT_SUNDRY_DEBTORS_LEDGER_ID
+            from app.services.account_services import AccountServices
+            from app.schemas.accounts import JournalEntryLine
+
+            await TxServices._reverse_linked_journal(db, payment.journal_entry_id, user_id)
+            amt_dec = Decimal(str(round(payment.amount_paid, 2)))
+            if amt_dec > 0:
+                rcpt_no = payment.receipts[0].receipt_number if payment.receipts else str(payment.id)
+                cash_bank_ledger_id = TxServices._resolve_payment_mode_ledger(payment.payment_mode)
+                pay_date = payment.payment_date.date() if isinstance(payment.payment_date, datetime) else (payment.payment_date or date.today())
+                new_je = await AccountServices.post_journal_entry(
+                    db=db,
+                    voucher_type_name="Receipt",
+                    reference_id=payment.id,
+                    reference_type="Payment",
+                    entry_date=pay_date,
+                    lines=[
+                        JournalEntryLine(
+                            ledger_id=cash_bank_ledger_id,
+                            dr_cr="Dr",
+                            amount=amt_dec,
+                            narration=f"Updated customer receipt {rcpt_no} ({payment.payment_mode})"
+                        ),
+                        JournalEntryLine(
+                            ledger_id=DEFAULT_SUNDRY_DEBTORS_LEDGER_ID,
+                            dr_cr="Cr",
+                            amount=amt_dec,
+                            narration=f"Settlement from customer for receipt {rcpt_no}"
+                        ),
+                    ],
+                    user_id=user_id,
+                    narration=f"Updated journal entry for customer receipt {rcpt_no}",
+                    branch_id=payment.invoice.branch_id if payment.invoice else (payment.customer.branch_id if payment.customer else None)
+                )
+                payment.journal_entry_id = new_je.id
+                db.add(payment)
 
         if payment.invoice:
             invoice = payment.invoice
@@ -1529,8 +1794,8 @@ class TxServices:
         return await TxServices.get_sales_order(db, so.id)
 
     @staticmethod
-    async def cancel_invoice(db: AsyncSession, invoice_id: UUID) -> Invoice:
-        """Cancel a Tax Invoice, restore linked Sales Order to Draft, and reverse stock changes."""
+    async def cancel_invoice(db: AsyncSession, invoice_id: UUID, user_id: UUID) -> Invoice:
+        """Cancel a Tax Invoice, restore linked Sales Order to Draft, reverse stock changes, and reverse its JE."""
         q_inv = await db.execute(
             select(Invoice)
             .filter(Invoice.id == invoice_id)
@@ -1542,9 +1807,13 @@ class TxServices:
             
         if inv.payments:
             raise HTTPException(status_code=400, detail="Cannot cancel Invoice with recorded payments. Cancel/delete the payments first.")
+
+        if inv.status == "Cancelled":
+            return await TxServices.get_invoice(db, inv.id)
             
         inv.status = "Cancelled"
         db.add(inv)
+        await TxServices._reverse_linked_journal(db, inv.journal_entry_id, user_id)
         
         # Reset linked sales order status to Draft so it can be re-invoiced
         if inv.sales_order_id:
@@ -1649,20 +1918,24 @@ class TxServices:
         return await TxServices.get_grn(db, grn.id)
 
     @staticmethod
-    async def cancel_purchase_entry(db: AsyncSession, bill_id: UUID) -> PurchaseEntry:
-        """Cancel a Supplier Purchase Bill."""
+    async def cancel_purchase_entry(db: AsyncSession, bill_id: UUID, user_id: UUID) -> PurchaseEntry:
+        """Cancel a Supplier Purchase Bill and reverse its linked Journal Entry."""
         q_bill = await db.execute(select(PurchaseEntry).filter(PurchaseEntry.id == bill_id))
         bill = q_bill.scalar_one_or_none()
         if not bill:
             raise HTTPException(status_code=404, detail="Purchase Entry bill not found.")
+
+        if bill.status == "Cancelled":
+            return await TxServices.get_purchase_entry(db, bill.id)
             
         bill.status = "Cancelled"
         db.add(bill)
+        await TxServices._reverse_linked_journal(db, bill.journal_entry_id, user_id)
         await db.commit()
         return await TxServices.get_purchase_entry(db, bill.id)
 
     @staticmethod
-    async def cancel_payment(db: AsyncSession, payment_id: UUID) -> None:
+    async def cancel_payment(db: AsyncSession, payment_id: UUID, user_id: UUID) -> None:
         """Cancel a Customer Payment collection and restore invoice status back to Unpaid/Partially Paid."""
         q_pay = await db.execute(
             select(Payment)
@@ -1688,6 +1961,7 @@ class TxServices:
             if first_br:
                 branch_id = first_br.id
 
+        await TxServices._reverse_linked_journal(db, payment.journal_entry_id, user_id)
         await db.delete(payment)
         await db.flush()
 
@@ -1727,7 +2001,7 @@ class TxServices:
         return entries
 
     @staticmethod
-    async def record_vendor_payment(db: AsyncSession, payment_data: VendorPaymentCreate) -> VendorPayment:
+    async def record_vendor_payment(db: AsyncSession, payment_data: VendorPaymentCreate, user_id: UUID) -> VendorPayment:
         """Record a payment to a supplier and update the corresponding purchase entry/bill status."""
         bill = None
         if payment_data.purchase_entry_id:
@@ -1769,6 +2043,49 @@ class TxServices:
                 bill.status = "Unpaid"
             db.add(bill)
 
+        # Auto-post balanced Payment Journal Entry (Dr Sundry Creditors -> Cr Cash/Bank)
+        from decimal import Decimal
+        from app.core.account_constants import DEFAULT_SUNDRY_CREDITORS_LEDGER_ID
+        from app.services.account_services import AccountServices
+        from app.schemas.accounts import JournalEntryLine
+
+        amt_dec = Decimal(str(round(payment.amount_paid, 2)))
+        if amt_dec > 0:
+            payable_ledger_id = DEFAULT_SUNDRY_CREDITORS_LEDGER_ID
+            q_sup = await db.execute(select(Supplier).filter(Supplier.id == payment.supplier_id))
+            supplier = q_sup.scalar_one_or_none()
+            if supplier and supplier.default_payable_ledger_id:
+                payable_ledger_id = supplier.default_payable_ledger_id
+            cash_bank_ledger_id = TxServices._resolve_payment_mode_ledger(payment.payment_mode)
+            pay_date = payment.payment_date.date() if isinstance(payment.payment_date, datetime) else (payment.payment_date or date.today())
+            bill_ref = f"bill {bill.invoice_number}" if bill else f"supplier {supplier.name if supplier else payment.supplier_id}"
+            journal = await AccountServices.post_journal_entry(
+                db=db,
+                voucher_type_name="Payment",
+                reference_id=payment.id,
+                reference_type="VendorPayment",
+                entry_date=pay_date,
+                lines=[
+                    JournalEntryLine(
+                        ledger_id=payable_ledger_id,
+                        dr_cr="Dr",
+                        amount=amt_dec,
+                        narration=f"Vendor payment for {bill_ref}"
+                    ),
+                    JournalEntryLine(
+                        ledger_id=cash_bank_ledger_id,
+                        dr_cr="Cr",
+                        amount=amt_dec,
+                        narration=f"Paid via {payment.payment_mode} for {bill_ref}"
+                    ),
+                ],
+                user_id=user_id,
+                narration=f"Journal entry for vendor payment ({bill_ref})",
+                branch_id=bill.branch_id if bill else (supplier.branch_id if supplier else None)
+            )
+            payment.journal_entry_id = journal.id
+            db.add(payment)
+
         await db.commit()
 
         # Re-fetch with relationships for serialization
@@ -1796,8 +2113,8 @@ class TxServices:
         return payments
 
     @staticmethod
-    async def cancel_vendor_payment(db: AsyncSession, payment_id: UUID) -> None:
-        """Cancel a recorded vendor payment and restore purchase entry bill status."""
+    async def cancel_vendor_payment(db: AsyncSession, payment_id: UUID, user_id: UUID) -> None:
+        """Cancel a recorded vendor payment, reverse its JE, and restore purchase entry bill status."""
         q_pay = await db.execute(
             select(VendorPayment)
             .filter(VendorPayment.id == payment_id)
@@ -1808,6 +2125,7 @@ class TxServices:
             raise HTTPException(status_code=404, detail="Vendor payment record not found.")
 
         bill = payment.purchase_entry
+        await TxServices._reverse_linked_journal(db, payment.journal_entry_id, user_id)
         await db.delete(payment)
         await db.flush()
 
@@ -1823,6 +2141,49 @@ class TxServices:
             else:
                 bill.status = "Unpaid"
             db.add(bill)
+
+        # Auto-post balanced Payment Journal Entry (Dr Sundry Creditors -> Cr Cash/Bank)
+        from decimal import Decimal
+        from app.core.account_constants import DEFAULT_SUNDRY_CREDITORS_LEDGER_ID
+        from app.services.account_services import AccountServices
+        from app.schemas.accounts import JournalEntryLine
+
+        amt_dec = Decimal(str(round(payment.amount_paid, 2)))
+        if amt_dec > 0:
+            payable_ledger_id = DEFAULT_SUNDRY_CREDITORS_LEDGER_ID
+            q_sup = await db.execute(select(Supplier).filter(Supplier.id == payment.supplier_id))
+            supplier = q_sup.scalar_one_or_none()
+            if supplier and supplier.default_payable_ledger_id:
+                payable_ledger_id = supplier.default_payable_ledger_id
+            cash_bank_ledger_id = TxServices._resolve_payment_mode_ledger(payment.payment_mode)
+            pay_date = payment.payment_date.date() if isinstance(payment.payment_date, datetime) else (payment.payment_date or date.today())
+            bill_ref = f"bill {bill.invoice_number}" if bill else f"supplier {supplier.name if supplier else payment.supplier_id}"
+            journal = await AccountServices.post_journal_entry(
+                db=db,
+                voucher_type_name="Payment",
+                reference_id=payment.id,
+                reference_type="VendorPayment",
+                entry_date=pay_date,
+                lines=[
+                    JournalEntryLine(
+                        ledger_id=payable_ledger_id,
+                        dr_cr="Dr",
+                        amount=amt_dec,
+                        narration=f"Vendor payment for {bill_ref}"
+                    ),
+                    JournalEntryLine(
+                        ledger_id=cash_bank_ledger_id,
+                        dr_cr="Cr",
+                        amount=amt_dec,
+                        narration=f"Paid via {payment.payment_mode} for {bill_ref}"
+                    ),
+                ],
+                user_id=user_id,
+                narration=f"Journal entry for vendor payment ({bill_ref})",
+                branch_id=bill.branch_id if bill else (supplier.branch_id if supplier else None)
+            )
+            payment.journal_entry_id = journal.id
+            db.add(payment)
 
         await db.commit()
 
@@ -2285,7 +2646,7 @@ class TxServices:
             raise HTTPException(status_code=400, detail="Cannot delete Sales Order due to database constraints.")
 
     @staticmethod
-    async def delete_invoice(db: AsyncSession, invoice_id: UUID) -> None:
+    async def delete_invoice(db: AsyncSession, invoice_id: UUID, user_id: UUID) -> None:
         """Delete invoice, reverse stock, reset sales order status, and auto-sync sequence."""
         from app.models.sales import InvoiceItem
         from sqlalchemy import delete
@@ -2332,6 +2693,7 @@ class TxServices:
             )
             await db.delete(st)
             
+        await TxServices._reverse_linked_journal(db, inv.journal_entry_id, user_id)
         try:
             await db.execute(delete(InvoiceItem).filter(InvoiceItem.invoice_id == invoice_id))
             await db.delete(inv)
@@ -2347,7 +2709,7 @@ class TxServices:
     # CREDIT NOTE SERVICES (Sales Returns)
     # ==========================================
     @staticmethod
-    async def create_credit_note(db: AsyncSession, cn_data: CreditNoteCreate) -> CreditNote:
+    async def create_credit_note(db: AsyncSession, cn_data: CreditNoteCreate, user_id: UUID) -> CreditNote:
         """Create a Credit Note against a Tax Invoice. Restores stock and reduces invoice outstanding."""
         # 1. Get branch for auto-number
         q_br = await db.execute(select(Branch).filter(Branch.id == cn_data.branch_id))
@@ -2447,6 +2809,98 @@ class TxServices:
             db.add(invoice)
 
         await TxServices.sync_branch_sequence(db, branch.id, "cn")
+
+        # Auto-post balanced Credit Note Journal Entry (Dr Sales + GST Output split -> Cr Sundry Debtors)
+        from decimal import Decimal
+        from app.core.account_constants import (
+            DEFAULT_SUNDRY_DEBTORS_LEDGER_ID,
+            DEFAULT_SALES_LEDGER_ID,
+            DEFAULT_GST_OUTPUT_LEDGER_ID,
+            DEFAULT_CGST_OUTPUT_LEDGER_ID,
+            DEFAULT_SGST_OUTPUT_LEDGER_ID,
+            DEFAULT_IGST_OUTPUT_LEDGER_ID,
+        )
+        from app.services.account_services import AccountServices
+        from app.schemas.accounts import JournalEntryLine
+
+        subtotal_dec = Decimal(str(round(cn.subtotal, 2))) if cn.subtotal > 0 else Decimal("0.00")
+        tax_dec = Decimal(str(round(cn.tax_amount, 2))) if cn.tax_amount > 0 else Decimal("0.00")
+        total_dec = Decimal(str(round(cn.total_amount, 2))) if cn.total_amount > 0 else Decimal("0.00")
+        dr_sum = subtotal_dec + tax_dec
+        if dr_sum > 0 and (total_dec == Decimal("0.00") or abs(total_dec - dr_sum) <= Decimal("1.00")):
+            total_dec = dr_sum
+
+        cn_interstate = False
+        if invoice and isinstance(invoice.gst_breakup, dict):
+            cn_interstate = float(invoice.gst_breakup.get("igst") or 0) > 0
+
+        cn_lines = []
+        if subtotal_dec > 0:
+            cn_lines.append(
+                JournalEntryLine(
+                    ledger_id=DEFAULT_SALES_LEDGER_ID,
+                    dr_cr="Dr",
+                    amount=subtotal_dec,
+                    narration=f"Sales return for credit note {cn_no}"
+                )
+            )
+        if tax_dec > 0:
+            if cn_interstate:
+                cn_lines.append(
+                    JournalEntryLine(
+                        ledger_id=DEFAULT_IGST_OUTPUT_LEDGER_ID,
+                        dr_cr="Dr",
+                        amount=tax_dec,
+                        narration=f"IGST output reversal for credit note {cn_no}"
+                    )
+                )
+            else:
+                half_tax = (tax_dec / Decimal("2")).quantize(Decimal("0.01"))
+                other_half = tax_dec - half_tax
+                if half_tax > 0:
+                    cn_lines.append(
+                        JournalEntryLine(
+                            ledger_id=DEFAULT_CGST_OUTPUT_LEDGER_ID,
+                            dr_cr="Dr",
+                            amount=half_tax,
+                            narration=f"CGST output reversal for credit note {cn_no}"
+                        )
+                    )
+                if other_half > 0:
+                    cn_lines.append(
+                        JournalEntryLine(
+                            ledger_id=DEFAULT_SGST_OUTPUT_LEDGER_ID,
+                            dr_cr="Dr",
+                            amount=other_half,
+                            narration=f"SGST output reversal for credit note {cn_no}"
+                        )
+                    )
+        if total_dec > 0:
+            cn_lines.append(
+                JournalEntryLine(
+                    ledger_id=DEFAULT_SUNDRY_DEBTORS_LEDGER_ID,
+                    dr_cr="Cr",
+                    amount=total_dec,
+                    narration=f"Customer credit for credit note {cn_no}"
+                )
+            )
+
+        if cn_lines:
+            cn_date = cn.date.date() if isinstance(cn.date, datetime) else (cn.date or date.today())
+            journal = await AccountServices.post_journal_entry(
+                db=db,
+                voucher_type_name="Credit Note",
+                reference_id=cn.id,
+                reference_type="CreditNote",
+                entry_date=cn_date,
+                lines=cn_lines,
+                user_id=user_id,
+                narration=f"Journal entry for credit note {cn_no}",
+                branch_id=cn.branch_id
+            )
+            cn.journal_entry_id = journal.id
+            db.add(cn)
+
         await db.commit()
 
         # 6. Re-fetch with full relationships
@@ -2512,7 +2966,7 @@ class TxServices:
         return cns
 
     @staticmethod
-    async def delete_credit_note(db: AsyncSession, cn_id: UUID) -> None:
+    async def delete_credit_note(db: AsyncSession, cn_id: UUID, user_id: UUID) -> None:
         """Cancel/delete a Credit Note, reversing stock and invoice adjustments."""
         from sqlalchemy import delete as sql_delete
         q = await db.execute(
@@ -2544,6 +2998,7 @@ class TxServices:
             db.add(cn.invoice)
 
         branch_id = cn.branch_id
+        await TxServices._reverse_linked_journal(db, cn.journal_entry_id, user_id)
         await db.execute(sql_delete(CreditNoteItem).filter(CreditNoteItem.credit_note_id == cn_id))
         await db.delete(cn)
         await db.flush()
@@ -2555,7 +3010,7 @@ class TxServices:
     # DEBIT NOTE SERVICES (Purchase Returns)
     # ==========================================
     @staticmethod
-    async def create_debit_note(db: AsyncSession, dn_data: DebitNoteCreate) -> DebitNote:
+    async def create_debit_note(db: AsyncSession, dn_data: DebitNoteCreate, user_id: UUID) -> DebitNote:
         """Create a Debit Note against a Purchase Bill. Removes stock and reduces bill outstanding."""
         # 1. Get branch for auto-number
         q_br = await db.execute(select(Branch).filter(Branch.id == dn_data.branch_id))
@@ -2654,6 +3109,104 @@ class TxServices:
             db.add(purchase_entry)
 
         await TxServices.sync_branch_sequence(db, branch.id, "dn")
+
+        # Auto-post balanced Debit Note Journal Entry (Dr Sundry Creditors -> Cr Purchase + GST Input split)
+        from decimal import Decimal
+        from app.core.account_constants import (
+            DEFAULT_SUNDRY_CREDITORS_LEDGER_ID,
+            DEFAULT_PURCHASE_LEDGER_ID,
+            DEFAULT_GST_INPUT_LEDGER_ID,
+            DEFAULT_CGST_INPUT_LEDGER_ID,
+            DEFAULT_SGST_INPUT_LEDGER_ID,
+            DEFAULT_IGST_INPUT_LEDGER_ID,
+        )
+        from app.services.account_services import AccountServices
+        from app.schemas.accounts import JournalEntryLine
+
+        payable_ledger_id = DEFAULT_SUNDRY_CREDITORS_LEDGER_ID
+        q_sup = await db.execute(select(Supplier).filter(Supplier.id == dn.supplier_id))
+        supplier = q_sup.scalar_one_or_none()
+        if supplier and supplier.default_payable_ledger_id:
+            payable_ledger_id = supplier.default_payable_ledger_id
+
+        dn_interstate = False
+        if purchase_entry and (purchase_entry.igst_amount or 0) > 0:
+            dn_interstate = True
+
+        subtotal_dec = Decimal(str(round(dn.subtotal, 2))) if dn.subtotal > 0 else Decimal("0.00")
+        tax_dec = Decimal(str(round(dn.tax_amount, 2))) if dn.tax_amount > 0 else Decimal("0.00")
+        total_dec = Decimal(str(round(dn.total_amount, 2))) if dn.total_amount > 0 else Decimal("0.00")
+        cr_sum = subtotal_dec + tax_dec
+        if cr_sum > 0 and (total_dec == Decimal("0.00") or abs(total_dec - cr_sum) <= Decimal("1.00")):
+            total_dec = cr_sum
+
+        dn_lines = []
+        if total_dec > 0:
+            dn_lines.append(
+                JournalEntryLine(
+                    ledger_id=payable_ledger_id,
+                    dr_cr="Dr",
+                    amount=total_dec,
+                    narration=f"Supplier debit for debit note {dn_no}"
+                )
+            )
+        if subtotal_dec > 0:
+            dn_lines.append(
+                JournalEntryLine(
+                    ledger_id=DEFAULT_PURCHASE_LEDGER_ID,
+                    dr_cr="Cr",
+                    amount=subtotal_dec,
+                    narration=f"Purchase return for debit note {dn_no}"
+                )
+            )
+        if tax_dec > 0:
+            if dn_interstate:
+                dn_lines.append(
+                    JournalEntryLine(
+                        ledger_id=DEFAULT_IGST_INPUT_LEDGER_ID,
+                        dr_cr="Cr",
+                        amount=tax_dec,
+                        narration=f"IGST input reversal for debit note {dn_no}"
+                    )
+                )
+            else:
+                half_tax = (tax_dec / Decimal("2")).quantize(Decimal("0.01"))
+                other_half = tax_dec - half_tax
+                if half_tax > 0:
+                    dn_lines.append(
+                        JournalEntryLine(
+                            ledger_id=DEFAULT_CGST_INPUT_LEDGER_ID,
+                            dr_cr="Cr",
+                            amount=half_tax,
+                            narration=f"CGST input reversal for debit note {dn_no}"
+                        )
+                    )
+                if other_half > 0:
+                    dn_lines.append(
+                        JournalEntryLine(
+                            ledger_id=DEFAULT_SGST_INPUT_LEDGER_ID,
+                            dr_cr="Cr",
+                            amount=other_half,
+                            narration=f"SGST input reversal for debit note {dn_no}"
+                        )
+                    )
+
+        if dn_lines:
+            dn_date = dn.date.date() if isinstance(dn.date, datetime) else (dn.date or date.today())
+            journal = await AccountServices.post_journal_entry(
+                db=db,
+                voucher_type_name="Debit Note",
+                reference_id=dn.id,
+                reference_type="DebitNote",
+                entry_date=dn_date,
+                lines=dn_lines,
+                user_id=user_id,
+                narration=f"Journal entry for debit note {dn_no}",
+                branch_id=dn.branch_id
+            )
+            dn.journal_entry_id = journal.id
+            db.add(dn)
+
         await db.commit()
 
         # 6. Re-fetch with full relationships
@@ -2706,7 +3259,7 @@ class TxServices:
         return dns
 
     @staticmethod
-    async def delete_debit_note(db: AsyncSession, dn_id: UUID) -> None:
+    async def delete_debit_note(db: AsyncSession, dn_id: UUID, user_id: UUID) -> None:
         """Cancel/delete a Debit Note, reversing stock and purchase bill adjustments."""
         from sqlalchemy import delete as sql_delete
         q = await db.execute(
@@ -2738,6 +3291,7 @@ class TxServices:
             db.add(dn.purchase_entry)
 
         branch_id = dn.branch_id
+        await TxServices._reverse_linked_journal(db, dn.journal_entry_id, user_id)
         await db.execute(sql_delete(DebitNoteItem).filter(DebitNoteItem.debit_note_id == dn_id))
         await db.delete(dn)
         await db.flush()

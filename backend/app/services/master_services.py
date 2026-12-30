@@ -6,10 +6,10 @@ from sqlalchemy.future import select
 from sqlalchemy.orm import selectinload
 
 from app.models.business import Customer, Supplier
-from app.models.product import ProductCategory, Product, ProductPricing
+from app.models.product import UnitOfMeasure, ProductCategory, Product, ProductPricing
 from app.schemas.master import (
     CustomerCreate, CustomerUpdate, SupplierCreate, SupplierUpdate,
-    ProductCategoryCreate, ProductCreate, ProductUpdate
+    UomCreate, UomUpdate, ProductCategoryCreate, ProductCreate, ProductUpdate
 )
 
 
@@ -134,6 +134,95 @@ class MasterServices:
         await db.commit()
         await db.refresh(supplier)
         return supplier
+
+    # ==========================================
+    # UNIT OF MEASURE (UoM) SERVICES
+    # ==========================================
+    @staticmethod
+    async def list_uoms(db: AsyncSession, include_inactive: bool = False) -> List[UnitOfMeasure]:
+        """List all units of measure."""
+        stmt = select(UnitOfMeasure).order_by(UnitOfMeasure.code.asc())
+        if not include_inactive:
+            stmt = stmt.filter(UnitOfMeasure.is_active == True)
+        query = await db.execute(stmt)
+        return list(query.scalars().all())
+
+    @staticmethod
+    async def create_uom(db: AsyncSession, uom_data: UomCreate) -> UnitOfMeasure:
+        """Create a new Unit of Measure."""
+        if not uom_data.code:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="UoM code is required."
+            )
+        query_check = await db.execute(select(UnitOfMeasure).filter(UnitOfMeasure.code == uom_data.code))
+        if query_check.scalar_one_or_none():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Unit of Measure '{uom_data.code}' already exists."
+            )
+        uom = UnitOfMeasure(**uom_data.model_dump())
+        db.add(uom)
+        await db.commit()
+        await db.refresh(uom)
+        return uom
+
+    @staticmethod
+    async def update_uom(db: AsyncSession, uom_id: UUID, uom_data: UomUpdate) -> UnitOfMeasure:
+        """Update an existing Unit of Measure."""
+        query = await db.execute(select(UnitOfMeasure).filter(UnitOfMeasure.id == uom_id))
+        uom = query.scalar_one_or_none()
+        if not uom:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Unit of Measure not found.")
+
+        updates = uom_data.model_dump(exclude_unset=True)
+        new_code = updates.get("code")
+        if new_code and new_code != uom.code:
+            if uom.is_system:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Cannot change the code of a system default Unit of Measure."
+                )
+            prod_check = await db.execute(select(Product).filter(Product.uom == uom.code).limit(1))
+            if prod_check.scalar_one_or_none():
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Cannot rename '{uom.code}' because it is currently used by one or more products."
+                )
+            dup_check = await db.execute(select(UnitOfMeasure).filter(UnitOfMeasure.code == new_code))
+            if dup_check.scalar_one_or_none():
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Unit of Measure '{new_code}' already exists."
+                )
+
+        for key, value in updates.items():
+            setattr(uom, key, value)
+        db.add(uom)
+        await db.commit()
+        await db.refresh(uom)
+        return uom
+
+    @staticmethod
+    async def delete_uom(db: AsyncSession, uom_id: UUID) -> None:
+        """Delete a Unit of Measure if it is not a system default and not referenced by any product."""
+        query = await db.execute(select(UnitOfMeasure).filter(UnitOfMeasure.id == uom_id))
+        uom = query.scalar_one_or_none()
+        if not uom:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Unit of Measure not found.")
+        if uom.is_system:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="System default Units of Measure cannot be deleted."
+            )
+        prod_check = await db.execute(select(Product).filter(Product.uom == uom.code).limit(1))
+        if prod_check.scalar_one_or_none():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Cannot delete '{uom.code}' because it is currently used by one or more products."
+            )
+        await db.delete(uom)
+        await db.commit()
 
     # ==========================================
     # PRODUCT CATEGORIES SERVICES
