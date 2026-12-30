@@ -56,7 +56,7 @@ class ComplianceService:
                 FROM journal_entry_lines jl
                 JOIN journal_entries je ON je.id = jl.journal_entry_id
                 WHERE je.is_active = true AND je.date <= :as_of_date
-                  AND (:branch_id IS NULL OR je.branch_id = :branch_id)
+                  AND (CAST(:branch_id AS UUID) IS NULL OR je.branch_id = CAST(:branch_id AS UUID))
                 GROUP BY jl.ledger_id
               ) ja ON ja.ledger_id = la.id
               WHERE la.is_active = true
@@ -99,7 +99,7 @@ class ComplianceService:
               FROM journal_entry_lines jl
               JOIN journal_entries je ON je.id = jl.journal_entry_id
               WHERE je.is_active = true AND je.date <= :as_of_date
-                AND (:branch_id IS NULL OR je.branch_id = :branch_id)
+                AND (CAST(:branch_id AS UUID) IS NULL OR je.branch_id = CAST(:branch_id AS UUID))
               GROUP BY jl.ledger_id
             ) ja ON ja.ledger_id = la.id
             WHERE la.is_active = true
@@ -123,7 +123,7 @@ class ComplianceService:
             JOIN ledger_accounts la ON la.id = jl.ledger_id
             JOIN account_groups ag ON ag.id = la.group_id
             WHERE je.is_active = true AND je.date <= :as_of_date
-              AND (:branch_id IS NULL OR je.branch_id = :branch_id)
+              AND (CAST(:branch_id AS UUID) IS NULL OR je.branch_id = CAST(:branch_id AS UUID))
               AND (ag.id = '40000000-0000-0000-0000-000000000004' OR ag.parent_id = '40000000-0000-0000-0000-000000000004'
                 OR ag.id = '50000000-0000-0000-0000-000000000005' OR ag.parent_id = '50000000-0000-0000-0000-000000000005')
         """)
@@ -253,7 +253,7 @@ class ComplianceService:
                 FROM journal_entry_lines jl
                 JOIN journal_entries je ON je.id = jl.journal_entry_id
                 WHERE je.is_active = true AND je.date BETWEEN :start_date AND :end_date
-                  AND (:branch_id IS NULL OR je.branch_id = :branch_id)
+                  AND (CAST(:branch_id AS UUID) IS NULL OR je.branch_id = CAST(:branch_id AS UUID))
                 GROUP BY jl.ledger_id
               ) ja ON ja.ledger_id = la.id
               WHERE la.is_active = true
@@ -297,7 +297,7 @@ class ComplianceService:
             JOIN journal_entries je ON je.id = jl.journal_entry_id
             JOIN account_groups ag ON ag.id = la.group_id
             WHERE je.is_active = true AND je.date BETWEEN :start_date AND :end_date
-              AND (:branch_id IS NULL OR je.branch_id = :branch_id)
+              AND (CAST(:branch_id AS UUID) IS NULL OR je.branch_id = CAST(:branch_id AS UUID))
               AND (ag.id = '40000000-0000-0000-0000-000000000004' OR ag.parent_id = '40000000-0000-0000-0000-000000000004'
                 OR ag.id = '50000000-0000-0000-0000-000000000005' OR ag.parent_id = '50000000-0000-0000-0000-000000000005')
             GROUP BY la.id, la.code, la.name, la.group_id
